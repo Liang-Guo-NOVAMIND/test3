@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>中国象棋</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: 100vh; background: #f0d9b5; font-family: 'Microsoft YaHei', 'SimHei', sans-serif;
+}
+h1 { margin-bottom: 8px; color: #5a3e1b; font-size: 28px; }
+#status {
+  margin-bottom: 10px; font-size: 20px; font-weight: bold; min-height: 30px;
+}
+#status.red { color: #c0392b; }
+#status.black { color: #222; }
+#board-container { position: relative; }
+canvas { cursor: pointer; display: block; }
+#controls { margin-top: 12px; display: flex; gap: 12px; }
+#controls button {
+  padding: 8px 20px; font-size: 16px; cursor: pointer; border: 2px solid #5a3e1b;
+  border-radius: 6px; background: #e8c98e; color: #5a3e1b; font-weight: bold;
+}
+#controls button:hover { background: #d4a94e; }
+</style>
+</head>
+<body>
+<h1>中国象棋</h1>
+<div id="status" class="red">红方走棋</div>
+<div id="board-container">
+  <canvas id="board"></canvas>
+</div>
+<div id="controls">
+  <button onclick="newGame()">新局</button>
+  <button onclick="undoMove()">悔棋</button>
+</div>
+
+<script>
+const COLS = 9, ROWS = 10;
+const CELL = 64;
+const MARGIN = 40;
+const PIECE_R = 27;
+const W = MARGIN * 2 + (COLS - 1) * CELL;
+const H = MARGIN * 2 + (ROWS - 1) * CELL;
+
+const canvas = document.getElementById('board');
+const ctx = canvas.getContext('2d');
+canvas.width = W;
+canvas.height = H;
+
+const RED = 'red', BLACK = 'black';
+
+const PIECE_NAMES = {
+  k: { red: '帅', black: '将' },
+  a: { red: '仕', black: '士' },
+  e: { red: '相', black: '象' },
+  h: { red: '馬', black: '馬' },
+  r: { red: '車', black: '車' },
+  c: { red: '砲', black: '砲' },
+  p: { red: '兵', black: '卒' },
+};
+
+let board, turn, selected, legalMoves, history, gameOver;
+
+function createPiece(type, color, row, col) {
+  return { type, color, row, col };
+}
+
+function initBoard() {
+  board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+
+  const place = (type, color, row, col) => {
+    const p = createPiece(type, color, row, col);
+    board[row][col] = p;
+  };
+
+  place('r', BLACK, 0, 0); place('h', BLACK, 0, 1); place('e', BLACK, 0, 2);
+  place('a', BLACK, 0, 3); place('k', BLACK, 0, 4); place('a', BLACK, 0, 5);
+  place('e', BLACK, 0, 6); place('h', BLACK, 0, 7); place('r', BLACK, 0, 8);
+  place('c', BLACK, 2, 1); place('c', BLACK, 2, 7);
+  place('p', BLACK, 3, 0); place('p', BLACK, 3, 2); place('p', BLACK, 3, 4);
+  place('p', BLACK, 3, 6); place('p', BLACK, 3, 8);
+
+  place('r', RED, 9, 0); place('h', RED, 9, 1); place('e', RED, 9, 2);
+  place('a', RED, 9, 3); place('k', RED, 9, 4); place('a', RED, 9, 5);
+  place('e', RED, 9, 6); place('h', RED, 9, 7); place('r', RED, 9, 8);
+  place('c', RED, 7, 1); place('c', RED, 7, 7);
+  place('p', RED, 6, 0); place('p', RED, 6, 2); place('p', RED, 6, 4);
+  place('p', RED, 6, 6); place('p', RED, 6, 8);
+}
+
+function inBounds(r, c) { return r >= 0 && r < ROWS && c >= 0 && c < COLS; }
+
+function inPalace(r, c, color) {
+  if (c < 3 || c > 5) return false;
+  return color === RED ? (r >= 7 && r <= 9) : (r >= 0 && r <= 2);
+}
+
+function inOwnHalf(r, color) {
+  return color === RED ? r >= 5 : r <= 4;
+}
+
+function crossedRiver(r, color) {
+  return color === RED ? r <= 4 : r >= 5;
+}
+
+function getRawMoves(piece) {
+  const moves = [];
+  const { type, color, row, col } = piece;
+
+  switch (type) {
+    case 'k': {
+      const dirs = [[0,1],[0,-1],[1,0],[-1,0]];
+      for (const [dr, dc] of dirs) {
+        const nr = row + dr, nc = col + dc;
+        if (inBounds(nr, nc) && inPalace(nr, nc, color)) {
+          const t = board[nr][nc];
+          if (!t || t.color !== color) moves.push([nr, nc]);
+        }
+      }
+      // Flying general: if kings face each other on same column
+      const fwd = color === RED ? -1 : 1;
+      let kr = row + fwd;
+      while (inBounds(kr, col)) {
+        const t = board[kr][col];
+        if (t) {
+          if (t.type === 'k' && t.color !== color) moves.push([kr, col]);
+          break;
+        }
+        kr += fwd;
+      }
+      break;
+    }
+    case 'a': {
+      const dirs = [[1,1],[1,-1],[-1,1],[-1,-1]];
+      for (const [dr, dc] of dirs) {
+        const nr = row + dr, nc = col + dc;
+        if (inBounds(nr, nc) && inPalace(nr, nc, color)) {
+          const t = board[nr][nc];
+          if (!t || t.color !== color) moves.push([nr, nc]);
+        }
+      }
+      break;
+    }
+    case 'e': {
+      const dirs = [[2,2],[2,-2],[-2,2],[-2,-2]];
+      for (let i = 0; i < 4; i++) {
+        const dr = dirs[i][0], dc = dirs[i][1];
+        const nr = row + dr, nc = col + dc;
+        const blockR = row + dr / 2, blockC = col + dc / 2;
+        if (inBounds(nr, nc) && inOwnHalf(nr, color) && !board[blockR][blockC]) {
+          const t = board[nr][nc];
+          if (!t || t.color !== color) moves.push([nr, nc]);
+        }
+      }
+      break;
+    }
+    case 'h': {
+      const steps = [
+        [-2, -1, -1, 0], [-2, 1, -1, 0],
+        [2, -1, 1, 0],   [2, 1, 1, 0],
+        [-1, -2, 0, -1],  [-1, 2, 0, 1],
+        [1, -2, 0, -1],   [1, 2, 0, 1],
+      ];
+      for (const [dr, dc, br, bc] of steps) {
+        const nr = row + dr, nc = col + dc;
+        const blockR = row + br, blockC = col + bc;
+        if (inBounds(nr, nc) && !board[blockR][blockC]) {
+          const t = board[nr][nc];
+          if (!t || t.color !== color) moves.push([nr, nc]);
+        }
+      }
+      break;
+    }
+    case 'r': {
+      const dirs = [[0,1],[0,-1],[1,0],[-1,0]];
+      for (const [dr, dc] of dirs) {
+        let nr = row + dr, nc = col + dc;
+        while (inBounds(nr, nc)) {
+          const t = board[nr][nc];
+          if (t) {
+            if (t.color !== color) moves.push([nr, nc]);
+            break;
+          }
+          moves.push([nr, nc]);
+          nr += dr; nc += dc;
+        }
+      }
+      break;
+    }
+    case 'c': {
+      const dirs = [[0,1],[0,-1],[1,0],[-1,0]];
+      for (const [dr, dc] of dirs) {
+        let nr = row + dr, nc = col + dc;
+        let jumped = false;
+        while (inBounds(nr, nc)) {
+          const t = board[nr][nc];
+          if (!jumped) {
+            if (t) { jumped = true; }
+            else { moves.push([nr, nc]); }
+          } else {
+            if (t) {
+              if (t.color !== color) moves.push([nr, nc]);
+              break;
+            }
+          }
+          nr += dr; nc += dc;
+        }
+      }
+      break;
+    }
+    case 'p': {
+      const fwd = color === RED ? -1 : 1;
+      const nr = row + fwd;
+      if (inBounds(nr, col)) {
+        const t = board[nr][col];
+        if (!t || t.color !== color) moves.push([nr, col]);
+      }
+      if (crossedRiver(row, color)) {
+        for (const dc of [-1, 1]) {
+          const nc = col + dc;
+          if (inBounds(row, nc)) {
+            const t = board[row][nc];
+            if (!t || t.color !== color) moves.push([row, nc]);
+          }
+        }
+      }
+      break;
+    }
+  }
+  return moves;
+}
+
+function findKing(color) {
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      if (board[r][c] && board[r][c].type === 'k' && board[r][c].color === color)
+        return board[r][c];
+  return null;
+}
+
+function isInCheck(color) {
+  const king = findKing(color);
+  if (!king) return true;
+  const enemy = color === RED ? BLACK : RED;
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++) {
+      const p = board[r][c];
+      if (p && p.color === enemy) {
+        const moves = getRawMoves(p);
+        if (moves.some(([mr, mc]) => mr === king.row && mc === king.col))
+          return true;
+      }
+    }
+  return false;
+}
+
+function kingsNotFacing(afterMove) {
+  const rk = findKing(RED), bk = findKing(BLACK);
+  if (!rk || !bk || rk.col !== bk.col) return true;
+  for (let r = Math.min(rk.row, bk.row) + 1; r < Math.max(rk.row, bk.row); r++)
+    if (board[r][rk.col]) return true;
+  return false;
+}
+
+function tryMove(piece, toR, toC) {
+  const fromR = piece.row, fromC = piece.col;
+  const captured = board[toR][toC];
+  board[fromR][fromC] = null;
+  board[toR][toC] = piece;
+  piece.row = toR;
+  piece.col = toC;
+  const inCheck = isInCheck(piece.color);
+  const facingOk = kingsNotFacing();
+  piece.row = fromR;
+  piece.col = fromC;
+  board[fromR][fromC] = piece;
+  board[toR][toC] = captured;
+  return !inCheck && facingOk;
+}
+
+function getLegalMoves(piece) {
+  return getRawMoves(piece).filter(([r, c]) => tryMove(piece, r, c));
+}
+
+function hasAnyLegalMove(color) {
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++) {
+      const p = board[r][c];
+      if (p && p.color === color && getLegalMoves(p).length > 0) return true;
+    }
+  return false;
+}
+
+function doMove(piece, toR, toC) {
+  const fromR = piece.row, fromC = piece.col;
+  const captured = board[toR][toC];
+  history.push({ piece, fromR, fromC, toR, toC, captured });
+  board[fromR][fromC] = null;
+  board[toR][toC] = piece;
+  piece.row = toR;
+  piece.col = toC;
+}
+
+function undoMove() {
+  if (history.length === 0 || gameOver) return;
+  const last = history.pop();
+  const { piece, fromR, fromC, toR, toC, captured } = last;
+  board[toR][toC] = captured;
+  board[fromR][fromC] = piece;
+  piece.row = fromR;
+  piece.col = fromC;
+  turn = turn === RED ? BLACK : RED;
+  selected = null;
+  legalMoves = [];
+  updateStatus();
+  draw();
+}
+
+function updateStatus() {
+  const el = document.getElementById('status');
+  if (gameOver) return;
+  el.textContent = turn === RED ? '红方走棋' : '黑方走棋';
+  el.className = turn === RED ? 'red' : 'black';
+}
+
+function checkEndCondition() {
+  const enemy = turn === RED ? BLACK : RED;
+  if (!hasAnyLegalMove(enemy)) {
+    gameOver = true;
+    const el = document.getElementById('status');
+    if (isInCheck(enemy)) {
+      el.textContent = turn === RED ? '红方胜！将杀！' : '黑方胜！将杀！';
+    } else {
+      el.textContent = turn === RED ? '红方胜！困毙！' : '黑方胜！困毙！';
+    }
+    el.className = turn === RED ? 'red' : 'black';
+  }
+}
+
+// ── Drawing ──
+
+function toX(c) { return MARGIN + c * CELL; }
+function toY(r) { return MARGIN + r * CELL; }
+
+function drawBoard() {
+  ctx.fillStyle = '#f5deb3';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = '#5a3e1b';
+  ctx.lineWidth = 1.5;
+
+  for (let r = 0; r < ROWS; r++) {
+    ctx.beginPath();
+    ctx.moveTo(toX(0), toY(r));
+    ctx.lineTo(toX(COLS - 1), toY(r));
+    ctx.stroke();
+  }
+  for (let c = 0; c < COLS; c++) {
+    if (c === 0 || c === COLS - 1) {
+      ctx.beginPath();
+      ctx.moveTo(toX(c), toY(0));
+      ctx.lineTo(toX(c), toY(ROWS - 1));
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(toX(c), toY(0));
+      ctx.lineTo(toX(c), toY(4));
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(toX(c), toY(5));
+      ctx.lineTo(toX(c), toY(ROWS - 1));
+      ctx.stroke();
+    }
+  }
+
+  // Palace diagonals
+  ctx.beginPath();
+  ctx.moveTo(toX(3), toY(0)); ctx.lineTo(toX(5), toY(2));
+  ctx.moveTo(toX(5), toY(0)); ctx.lineTo(toX(3), toY(2));
+  ctx.moveTo(toX(3), toY(7)); ctx.lineTo(toX(5), toY(9));
+  ctx.moveTo(toX(5), toY(7)); ctx.lineTo(toX(3), toY(9));
+  ctx.stroke();
+
+  // River text
+  ctx.fillStyle = '#5a3e1b';
+  ctx.font = 'bold 28px serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const riverY = (toY(4) + toY(5)) / 2;
+  ctx.fillText('楚 河', toX(1.5), riverY);
+  ctx.fillText('漢 界', toX(6.5), riverY);
+
+  // Star marks at cannon and soldier positions
+  const starPositions = [
+    [2, 1], [2, 7], [7, 1], [7, 7],
+    [3, 0], [3, 2], [3, 4], [3, 6], [3, 8],
+    [6, 0], [6, 2], [6, 4], [6, 6], [6, 8],
+  ];
+  const sz = 5;
+  ctx.lineWidth = 1;
+  for (const [r, c] of starPositions) {
+    const x = toX(c), y = toY(r);
+    const drawCorner = (ox, oy) => {
+      ctx.beginPath();
+      ctx.moveTo(x + ox * 3, y + oy * (3 + sz));
+      ctx.lineTo(x + ox * 3, y + oy * 3);
+      ctx.lineTo(x + ox * (3 + sz), y + oy * 3);
+      ctx.stroke();
+    };
+    if (c > 0) { drawCorner(-1, -1); drawCorner(-1, 1); }
+    if (c < 8) { drawCorner(1, -1); drawCorner(1, 1); }
+  }
+  ctx.lineWidth = 1.5;
+}
+
+function drawPiece(piece, highlight) {
+  const x = toX(piece.col), y = toY(piece.row);
+  ctx.save();
+  // Shadow
+  ctx.beginPath();
+  ctx.arc(x + 2, y + 2, PIECE_R, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.fill();
+
+  // Body
+  ctx.beginPath();
+  ctx.arc(x, y, PIECE_R, 0, Math.PI * 2);
+  const grad = ctx.createRadialGradient(x - 6, y - 6, 2, x, y, PIECE_R);
+  grad.addColorStop(0, '#fff8e8');
+  grad.addColorStop(1, '#e8c98e');
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = highlight ? '#ffd700' : '#8b6914';
+  ctx.lineWidth = highlight ? 3 : 2;
+  ctx.stroke();
+
+  // Inner ring
+  ctx.beginPath();
+  ctx.arc(x, y, PIECE_R - 4, 0, Math.PI * 2);
+  ctx.strokeStyle = piece.color === RED ? '#c0392b' : '#222';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Text
+  ctx.fillStyle = piece.color === RED ? '#c0392b' : '#222';
+  ctx.font = 'bold 22px "KaiTi", "楷体", "STKaiti", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(PIECE_NAMES[piece.type][piece.color], x, y + 1);
+  ctx.restore();
+}
+
+function drawLegalDots() {
+  for (const [r, c] of legalMoves) {
+    const x = toX(c), y = toY(r);
+    if (board[r][c]) {
+      ctx.beginPath();
+      ctx.arc(x, y, PIECE_R + 3, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 50, 50, 0.7)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0, 150, 0, 0.5)';
+      ctx.fill();
+    }
+  }
+}
+
+function draw() {
+  drawBoard();
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      if (board[r][c])
+        drawPiece(board[r][c], selected === board[r][c]);
+  drawLegalDots();
+}
+
+// ── Interaction ──
+
+canvas.addEventListener('click', (e) => {
+  if (gameOver) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const my = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+  const col = Math.round((mx - MARGIN) / CELL);
+  const row = Math.round((my - MARGIN) / CELL);
+  if (!inBounds(row, col)) return;
+
+  const clickedPiece = board[row][col];
+
+  if (selected) {
+    if (clickedPiece && clickedPiece.color === turn) {
+      selected = clickedPiece;
+      legalMoves = getLegalMoves(clickedPiece);
+      draw();
+      return;
+    }
+    if (legalMoves.some(([r, c]) => r === row && c === col)) {
+      doMove(selected, row, col);
+      selected = null;
+      legalMoves = [];
+      checkEndCondition();
+      if (!gameOver) {
+        turn = turn === RED ? BLACK : RED;
+        updateStatus();
+      }
+      draw();
+      return;
+    }
+    selected = null;
+    legalMoves = [];
+    draw();
+    return;
+  }
+
+  if (clickedPiece && clickedPiece.color === turn) {
+    selected = clickedPiece;
+    legalMoves = getLegalMoves(clickedPiece);
+    draw();
+  }
+});
+
+function newGame() {
+  initBoard();
+  turn = RED;
+  selected = null;
+  legalMoves = [];
+  history = [];
+  gameOver = false;
+  updateStatus();
+  draw();
+}
+
+newGame();
+</script>
+</body>
+</html>
